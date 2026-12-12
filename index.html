@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#121212">
+<title>Watch the cut · Barber Guide</title>
+<style>
+:root{color-scheme:dark;--bg:#121212;--panel:#1b1b1b;--line:#333;--ink:#f4f1ea;--mut:#a9a49a;--red:#e0453a;--l1:#ffd166;--ok:#5bd38a}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
+header b{font-size:18px;letter-spacing:.01em}
+header b span{color:var(--red)}
+#dot{margin-left:auto;font-size:13px;padding:3px 10px;border-radius:99px;background:#242424;color:var(--mut)}
+#dot.live{color:var(--ok)}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+#stage{position:relative;flex:1;min-height:200px;background:#000;display:flex;align-items:center;justify-content:center}
+video{width:100%;height:100%;object-fit:contain;display:block}
+#wait{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;gap:8px}
+#wait h1{margin:0;font-size:26px}
+#wait p{margin:0;color:var(--mut);max-width:30em}
+.spin{width:34px;height:34px;border:3px solid #333;border-top-color:var(--red);border-radius:50%;animation:s 1s linear infinite;margin-bottom:6px}
+@keyframes s{to{transform:rotate(1turn)}}
+#info{padding:12px 14px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--panel)}
+#title{margin:0;font-size:20px;font-weight:700}
+#step{margin:4px 0 0;font-size:17px}
+#why{margin:6px 0 0;color:#cfe6ff;font-size:15px}#why b{color:#4cc9f0}
+#cue{margin:6px 0 0;color:var(--l1);font-weight:600;min-height:1.2em}
+@media (orientation:landscape) and (min-width:700px){main{flex-direction:row}#info{width:34%;max-width:420px;border-top:0;border-left:1px solid var(--line);overflow:auto}}
+</style>
+</head>
+<body>
+<header><b>Barber Guide <span>· watch</span></b><span id="dot">Connecting…</span></header>
+<main>
+  <div id="stage">
+    <video id="vid" playsinline autoplay muted hidden></video>
+    <div id="wait"><div class="spin"></div><h1 id="wTitle">Connecting to the barber's phone…</h1><p id="wMsg">Keep this page open. The live view appears here by itself.</p></div>
+  </div>
+  <div id="info"><p id="title">Live cut</p><p id="step">Waiting for the first step…</p><p id="why" hidden></p><p id="cue"></p></div>
+</main>
+<script src="peerjs.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var q = new URLSearchParams(location.search);
+  var code = String(q.get('c') || '').toUpperCase();
+  var opts = {};
+  // test hook: a local PeerJS server, only on this computer
+  var ps = q.get('ps');
+  if (ps && /^(localhost|127\.0\.0\.1):\d{2,5}$/.test(ps)) { opts = { host: ps.split(':')[0], port: +ps.split(':')[1], path: '/', secure: false }; }
+  function wait(title, msg, spin) {
+    $('wait').hidden = false; $('vid').hidden = true;
+    $('wTitle').textContent = title; $('wMsg').textContent = msg;
+    $('wait').querySelector('.spin').style.display = spin ? '' : 'none';
+  }
+  function dot(t, live) { $('dot').textContent = t; $('dot').classList.toggle('live', !!live); }
+  if (!/^[A-Z]{6}$/.test(code)) { wait('Scan the code again', 'This link is missing the code from the barber\'s screen. Scan the QR code on the shop display or the barber\'s phone.', false); dot('No code'); return; }
+  if (!window.Peer) { wait('This page could not load', 'Check your internet connection and reload.', false); dot('Offline'); return; }
+  var me = null, conn = null, live = false, timer = null, tries = 0, off = false;
+  function start() {
+    if (me) { try { me.destroy(); } catch (e) {} }
+    me = new Peer(opts);
+    me.on('open', connect);
+    me.on('call', function (call) {
+      call.answer();
+      call.on('stream', function (ms) {
+        var v = $('vid'); v.srcObject = ms; v.hidden = false; $('wait').hidden = true; live = true; tries = 0; off = false;
+        v.play().catch(function () {}); dot('Live', true);
+      });
+      call.on('close', ended);
+    });
+    me.on('error', function (e) {
+      if (e && e.type === 'peer-unavailable') { wait('The barber\'s camera is off right now', 'This page connects by itself when the cut starts.', true); dot('Waiting'); retry(); return; }
+      if (e && (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error' || e.type === 'socket-closed')) { wait('Reconnecting…', 'Check your internet connection. This page keeps trying.', true); dot('Reconnecting'); retry(true); return; }
+      wait('Could not connect', 'Reload the page or scan the code again.', false); dot('Error');
+    });
+    me.on('disconnected', function () { if (!me.destroyed) try { me.reconnect(); } catch (e) {} });
+  }
+  function connect() {
+    conn = me.connect('barberguide-' + code.toLowerCase(), { metadata: { role: 'viewer' }, reliable: true });
+    conn.on('data', function (d) {
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'state') {
+        $('title').textContent = String(d.title || 'Live cut').slice(0, 80);
+        $('step').textContent = d.step ? 'Step ' + Number(d.step) + ' of ' + Number(d.of) + ': ' + String(d.text || '').slice(0, 220) : String(d.text || '').slice(0, 220);
+        var w = String(d.why || '').slice(0, 260); $('why').hidden = !w; $('why').textContent = ''; if (w) { var bb = document.createElement('b'); bb.textContent = 'Why: '; $('why').appendChild(bb); $('why').appendChild(document.createTextNode(w)); }
+        $('cue').textContent = String(d.cue || '').slice(0, 80);
+      } else if (d.type === 'full') { wait('Too many people are watching', 'Try again in a little while.', false); dot('Full'); }
+      else if (d.type === 'off') { off = true; ended(); }
+    });
+    conn.on('close', function () { ended(); });
+  }
+  function ended() {
+    live = false; $('vid').srcObject = null;
+    if (off) wait('The barber turned off watching', 'This page connects again by itself if they turn it back on.', false);
+    else wait('The live view stopped', 'This page reconnects by itself when the barber\'s camera comes back.', true);
+    dot('Waiting');
+    retry();
+  }
+  function retry(full) {
+    clearTimeout(timer);
+    tries++;
+    timer = setTimeout(function () { if (live) return; if (full || !me || me.destroyed || me.disconnected) start(); else connect(); }, Math.min(15000, 3000 + tries * 1000));
+  }
+  start();
+})();
+</script>
+</body>
+</html>
